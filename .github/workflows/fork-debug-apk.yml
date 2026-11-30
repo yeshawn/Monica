@@ -56,5 +56,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: monica-debug-prf
-          path: "Monica for Android/app/build/outputs/apk/debug/*.apk"
+          path: "Monica for Android/app/build/outputs/apk/**/*.[aA][pP][kK]"
           if-no-files-found: error
