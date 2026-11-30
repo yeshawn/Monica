@@ -239,14 +239,29 @@ class BiometricAuthHelper(
                 }
             )
             pending.prompt = prompt
-            prompt.authenticate(pending.info)
+            try {
+                prompt.authenticate(pending.info)
+            } catch (e: SecurityException) {
+                // Some OEM builds (observed on vivo) reject BiometricPrompt with a system-only
+                // permission check instead of showing a dialog. Return to password verification
+                // rather than letting the process crash.
+                failPending(request, pending, e)
+                return
+            }
             pending.armed = request === pending
-        } catch (_: IllegalStateException) {
+        } catch (e: IllegalStateException) {
             // Fragment attachment/state changes must return to password verification, not crash
             // or accept a callback queued by a partially started prompt.
-            val notify = request === pending && ready(pending.activity)
-            retire(pending, cancelPrompt = true)
-            if (notify) pending.callbacks.onError(
+            failPending(request, pending, e)
+        }
+    }
+
+    private fun failPending(request: Request?, pending: Request, cause: Exception) {
+        val notify = request === pending && ready(pending.activity)
+        retire(pending, cancelPrompt = true)
+        if (notify) {
+            Log.w(TAG, "Biometric prompt unavailable: ${cause.javaClass.simpleName}")
+            pending.callbacks.onError(
                 BiometricPrompt.ERROR_UNABLE_TO_PROCESS,
                 strings.get(R.string.biometric_not_available)
             )
