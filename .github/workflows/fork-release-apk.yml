@@ -1,0 +1,69 @@
+name: Fork Release APK
+
+on:
+  push:
+    branches:
+      - ci-vivo-biometric-fix
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-apk:
+    name: Build signed Release APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: "Monica for Android"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Set up Rust Android toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Rust JNI
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/Monica for Android/rust-jni"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
+          test -f ../app/src/main/jniLibs/arm64-v8a/libmonica_rust_jni.so
+
+      - name: Generate throwaway signing key
+        shell: bash
+        working-directory: "Monica for Android"
+        run: |
+          keytool -genkeypair -v -keystore local-release.jks -storetype JKS \
+            -alias monica-local -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass localpass -keypass localpass \
+            -dname "CN=Monica Local Build, O=Local, C=CN"
+
+      - name: Build signed Release APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --stacktrace \
+            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/Monica for Android/local-release.jks" \
+            -Pandroid.injected.signing.store.password=localpass \
+            -Pandroid.injected.signing.key.alias=monica-local \
+            -Pandroid.injected.signing.key.password=localpass
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: monica-release-local
+          path: "Monica for Android/app/build/outputs/apk/release/**/*.[aA][pP][kK]"
+          if-no-files-found: error
