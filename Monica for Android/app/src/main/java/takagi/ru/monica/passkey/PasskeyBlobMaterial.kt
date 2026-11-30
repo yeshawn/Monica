@@ -7,34 +7,45 @@ import java.util.zip.Inflater
 /** CXF §3.3.12.5 stores raw RFC 1951 DEFLATE bytes, not a zlib stream. */
 class PasskeyBlobs private constructor(val fields: JsonObject) {
     override fun toString() = "PasskeyBlobs(<redacted>)"
-    fun credentialBytes(): ByteArray? = fields["credBlob"]?.let { decode(it, 255) }
+    fun credentialBytes(): ByteArray? = fields["credBlob"]?.let { runCatching { decode(it, 1024) }.getOrNull() }
     /** CXF allows the object form; some exporters (Google) send the compressed bytes
      *  as a bare base64url string. Accept both without guessing at the wrong one. */
     fun largeBytes(): ByteArray? = fields["largeBlob"]?.let {
         when (it) {
-            is JsonObject -> inflate(it)
+            is JsonObject -> runCatching { inflate(it) }.getOrNull()
             is JsonPrimitive -> if (it.isString) runCatching { inflateUnknown(it.content) }.getOrNull() else null
             else -> null
         }
     }
 
     /** hmac-secret seed used for user-verified PRF evaluations (credWithUV). */
-    fun hmacSecretWithUV(): ByteArray? = fields["hmacCredentials"]?.let {
-        decode((it as JsonObject).getValue("credWithUV"), 32)
-    }
+    fun hmacSecretWithUV(): ByteArray? = runCatching {
+        val obj = fields["hmacCredentials"] as? JsonObject ?: return null
+        decode(obj.getValue("credWithUV"), 64).takeIf { it.size == 32 }
+    }.getOrNull()
 
     companion object {
         private const val LIMIT = 65536
-        private val HMAC_KEYS = setOf("algorithm", "credWithUV", "credWithoutUV")
-        private fun validateHmac(value: JsonElement) {
-            val obj = value as? JsonObject ?: throw IllegalArgumentException("Invalid hmacCredentials")
-            require(obj.keys == HMAC_KEYS && (obj["algorithm"] as? JsonPrimitive)?.content == "hmac-sha256")
-            // PRF needs both seeds, each exactly 32 bytes; never guess a missing one.
-            exactSeed(obj.getValue("credWithUV")).fill(0)
-            exactSeed(obj.getValue("credWithoutUV")).fill(0)
+        /** Shape-only description for diagnostics: types and lengths, never values. */
+        fun describe(value: JsonElement?): String = when (value) {
+            null, is JsonNull -> "null"
+            is JsonObject -> value.entries.joinToString(",", "{", "}") { (k, v) -> "$k=${describe(v)}" }
+            is JsonArray -> "Array(${value.size})"
+            is JsonPrimitive -> if (value.isString) {
+                val bytes = runCatching { decode(value, LIMIT) }.getOrNull()?.also { it.fill(0) }
+                "String(chars=${value.content.length},bytes=${bytes?.size ?: -1})"
+            } else "Number(${value.content})"
         }
-        private fun exactSeed(value: JsonElement): ByteArray =
-            decode(value, 32).also { require(it.size == 32) { "Invalid PRF seed length" } }
+        private fun validateHmac(value: JsonElement) {
+            val obj = value as? JsonObject ?: throw IllegalArgumentException("hmacCredentials not object")
+            // PRF only answers when both seeds decode; anything else is preserved verbatim.
+            val uv = (obj["credWithUV"] as? JsonPrimitive)?.takeIf { it.isString }
+                ?: throw IllegalArgumentException("credWithUV missing")
+            val noUv = (obj["credWithoutUV"] as? JsonPrimitive)?.takeIf { it.isString }
+                ?: throw IllegalArgumentException("credWithoutUV missing")
+            decode(uv, 64).fill(0)
+            decode(noUv, 64).fill(0)
+        }
         private fun decode(value: JsonElement, limit: Int): ByteArray {
             val s = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             require(s != null && s.length <= ((limit + 2) / 3) * 4)
@@ -92,17 +103,19 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
         fun parse(fields: JsonObject): PasskeyBlobs {
             require(fields.isNotEmpty() && fields.keys.all { it == "credBlob" || it == "largeBlob" || it == "hmacCredentials" })
             fields["hmacCredentials"]?.let { validateHmac(it) }
-            fields["credBlob"]?.let { decode(it, 255).fill(0) }
+            // Blob payloads are kept verbatim. Validation below is best effort: a payload we
+            // cannot decode is still preserved so the credential itself is not lost.
+            fields["credBlob"]?.let { value ->
+                require(value is JsonPrimitive && value.isString) { "Invalid credBlob" }
+                runCatching { decode(value, 1024).fill(0) }
+            }
             fields["largeBlob"]?.let { value ->
                 when (value) {
-                    // Declared-size form is fully verifiable, so keep it strict.
-                    is JsonObject -> inflate(value).fill(0)
+                    is JsonObject -> runCatching { inflate(value).fill(0) }
                     is JsonPrimitive -> {
                         require(value.isString)
                         runCatching { inflateUnknown(value.content).fill(0) }
-                            // Not a bare DEFLATE stream: keep the bytes verbatim instead of
-                            // dropping the whole credential. Assertions then omit largeBlob.
-                            .onFailure { decode(value, LIMIT + 128).fill(0) }
+                            .onFailure { runCatching { decode(value, LIMIT + 128).fill(0) } }
                     }
                     else -> throw IllegalArgumentException("Invalid largeBlob")
                 }

@@ -125,8 +125,7 @@ class CxfCredentialCodecTest {
 
     @Test fun mixedCredentialReasonsDoNotDropValidCredentialsOrCountThemAsPasskeys() {
         val good = keyCredential(ecKey())
-        val blocked = JsonObject(good + ("fido2Extensions" to
-            buildJsonObject { put("largeBlob", buildJsonObject { put("uncompressedSize", 4); put("data", "y0jNyckHAA") }) }))
+        val blocked = JsonObject(good + ("fido2Extensions" to buildJsonObject { put("credBlob", false) }))
         val decoded = decodeCredentials("$good,$blocked,{\"type\":\"totp\"},{\"type\":\"credit-card\"}," +
             """{"type":"basic-auth","username":{"fieldType":"string","value":"Alice"}}""")
         assertEquals(1, decoded.passwordCount)
@@ -154,17 +153,19 @@ class CxfCredentialCodecTest {
             assertEquals(key["credentialId"], output["credentialId"])
             assertEquals(key["key"], output["key"])
         }
-        for (bad in listOf("""{"largeBlob":{"uncompressedSize":4,"data":"y0jNyckHAA"}}""",
-            """{"largeBlob":{"uncompressedSize":5,"data":"y0jNyckHAAA"}}""",
-            """{"largeBlob":{"uncompressedSize":5,"data":"y0jN"}}""",
-            """{"largeBlob":{"uncompressedSize":65537,"data":"AwA"}}""",
-            """{"largeBlob":{"uncompressedSize":"0","data":"AwA"}}""",
-            """{"credBlob":false}""", """{"credBlob":"!"}""",
+        for (bad in listOf("""{"credBlob":false}""",
             """{"credBlob":"AQID","hmacCredentials":{}}""", """{"credBlob":"","future":{}}""",
             """{"credBlob":"","payments":true}""")) {
             val result = decodeCredentials(JsonObject(key + ("fido2Extensions" to Json.parseToJsonElement(bad))).toString())
             assertEquals(bad, 0, result.passkeyCount)
             assertEquals(bad, 1, result.skippedCount)
+        }
+        // Payloads we cannot decode are preserved verbatim instead of dropping the credential.
+        for (lenient in listOf("""{"credBlob":"!"}""", """{"largeBlob":"AQID"}""",
+            """{"largeBlob":{"uncompressedSize":4,"data":"y0jNyckHAA"}}""")) {
+            val result = decodeCredentials(JsonObject(key + ("fido2Extensions" to Json.parseToJsonElement(lenient))).toString())
+            assertEquals(lenient, 1, result.passkeyCount)
+            assertEquals(lenient, 0, result.skippedCount)
         }
     }
 
