@@ -103,8 +103,7 @@ class CxfCredentialCodecTest {
         val reasons = mapOf(
             // Incomplete PRF seeds (missing credWithoutUV / wrong length) must be skipped, never guessed.
             """{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"AQID"}}""" to CxfCredentialCodec.SkipReason.PASSKEY_PRF,
-            // A bare-string largeBlob is preserved even when it is not DEFLATE; payments still blocks.
-            """{"largeBlob":"AQID","payments":false}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
+            // A bare-string largeBlob no longer blocks the credential by itself.
             """{"payments":true}""" to CxfCredentialCodec.SkipReason.PASSKEY_PAYMENT,
             """{"payments":"false"}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
             """{"payments":0}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
@@ -118,6 +117,10 @@ class CxfCredentialCodecTest {
             assertEquals(extensions, 0, decoded.passkeyCount)
             assertEquals(extensions, mapOf(reason to 1), decoded.skipped)
         }
+        // payments:false is allowed and an undecodable bare-string blob is preserved, not dropped.
+        val accepted = keyCredential(ecKey()).toMutableMap()
+        accepted["fido2Extensions"] = Json.parseToJsonElement("""{"largeBlob":"AQID","payments":false}""")
+        assertEquals(1, decodeCredentials(JsonObject(accepted).toString()).passkeyCount)
     }
 
     @Test fun mixedCredentialReasonsDoNotDropValidCredentialsOrCountThemAsPasskeys() {
