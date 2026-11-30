@@ -123,11 +123,7 @@ object CxfCredentialCodec {
                                 require(claimed in 0..minOf(65536L, remainingBlobBytes))
                                 remainingBlobBytes -= claimed
                                 PasskeyBlobs.parse(JsonObject(blobFields))
-                            } catch (e: Exception) {
-                                // Shape only: types and lengths, never credential bytes.
-                                println("CXF_BLOB_DIAG " +
-                                    takagi.ru.monica.passkey.PasskeyBlobs.describe(credential["fido2Extensions"]) +
-                                    " err=" + e::class.java.simpleName + ":" + e.message)
+                            } catch (_: Exception) {
                                 skip(SkipReason.PASSKEY_BLOB)
                                 continue
                             }

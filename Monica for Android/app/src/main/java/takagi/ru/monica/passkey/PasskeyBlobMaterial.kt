@@ -26,16 +26,6 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
 
     companion object {
         private const val LIMIT = 65536
-        /** Shape-only description for diagnostics: types and lengths, never values. */
-        fun describe(value: JsonElement?): String = when (value) {
-            null, is JsonNull -> "null"
-            is JsonObject -> value.entries.joinToString(",", "{", "}") { (k, v) -> "$k=${describe(v)}" }
-            is JsonArray -> "Array(${value.size})"
-            is JsonPrimitive -> if (value.isString) {
-                val bytes = runCatching { decode(value, LIMIT) }.getOrNull()?.also { it.fill(0) }
-                "String(chars=${value.content.length},bytes=${bytes?.size ?: -1})"
-            } else "Number(${value.content})"
-        }
         private fun validateHmac(value: JsonElement) {
             val obj = value as? JsonObject ?: throw IllegalArgumentException("hmacCredentials not object")
             // PRF only answers when both seeds decode; anything else is preserved verbatim.
