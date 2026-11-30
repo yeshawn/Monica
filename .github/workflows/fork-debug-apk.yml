@@ -1,6 +1,9 @@
 name: Fork Debug APK
 
 on:
+  push:
+    branches:
+      - prf-hmac-secret-import
   workflow_dispatch:
 
 permissions:
