@@ -116,7 +116,7 @@ object CxfCredentialCodec {
                                 continue
                             }
                             val blobFields = (credential["fido2Extensions"] as? JsonObject)?.filter {
-                                it.key in setOf("credBlob", "largeBlob") && it.value != JsonNull
+                                it.key in setOf("credBlob", "largeBlob", "hmacCredentials") && it.value != JsonNull
                             }.orEmpty()
                             val blobs = if (blobFields.isEmpty()) null else try {
                                 val claimed = ((blobFields["largeBlob"] as? JsonObject)?.get("uncompressedSize") as? JsonPrimitive)?.longOrNull ?: 0L
@@ -255,7 +255,11 @@ object CxfCredentialCodec {
         val extensions = value as? JsonObject ?: return SkipReason.PASSKEY_EXTENSION
         fun hasState(name: String) = extensions[name]?.let { it != JsonNull } == true
         // Never strip PRF seeds or blob data: a signing-only import can lose RP functionality.
-        if (hasState("hmacCredentials")) return SkipReason.PASSKEY_PRF
+        // hmacCredentials is validated (both 32-byte seeds present) by PasskeyBlobs.parse.
+        if (hasState("hmacCredentials")) {
+            val hmac = extensions["hmacCredentials"] as? JsonObject ?: return SkipReason.PASSKEY_PRF
+            if (hmac.keys != setOf("algorithm", "credWithUV", "credWithoutUV")) return SkipReason.PASSKEY_PRF
+        }
         if (hasState("payments")) {
             val payments = extensions["payments"] as? JsonPrimitive
             if (payments?.isString != false || payments.booleanOrNull == null) return SkipReason.PASSKEY_EXTENSION

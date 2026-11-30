@@ -10,8 +10,23 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
     fun credentialBytes(): ByteArray? = fields["credBlob"]?.let { decode(it, 255) }
     fun largeBytes(): ByteArray? = fields["largeBlob"]?.let { inflate(it.jsonObject) }
 
+    /** hmac-secret seed used for user-verified PRF evaluations (credWithUV). */
+    fun hmacSecretWithUV(): ByteArray? = fields["hmacCredentials"]?.let {
+        decode((it as JsonObject).getValue("credWithUV"), 32)
+    }
+
     companion object {
         private const val LIMIT = 65536
+        private val HMAC_KEYS = setOf("algorithm", "credWithUV", "credWithoutUV")
+        private fun validateHmac(value: JsonElement) {
+            val obj = value as? JsonObject ?: throw IllegalArgumentException("Invalid hmacCredentials")
+            require(obj.keys == HMAC_KEYS && (obj["algorithm"] as? JsonPrimitive)?.content == "hmac-sha256")
+            // PRF needs both seeds, each exactly 32 bytes; never guess a missing one.
+            exactSeed(obj.getValue("credWithUV")).fill(0)
+            exactSeed(obj.getValue("credWithoutUV")).fill(0)
+        }
+        private fun exactSeed(value: JsonElement): ByteArray =
+            decode(value, 32).also { require(it.size == 32) { "Invalid PRF seed length" } }
         private fun decode(value: JsonElement, limit: Int): ByteArray {
             val s = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             require(s != null && s.length <= ((limit + 2) / 3) * 4)
@@ -40,8 +55,11 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
             } finally { inflater.end() }
         }
         fun parse(fields: JsonObject): PasskeyBlobs {
-            require(fields.isNotEmpty() && fields.keys.all { it == "credBlob" || it == "largeBlob" })
-            return PasskeyBlobs(fields).also { it.credentialBytes()?.fill(0); it.largeBytes()?.fill(0) }
+            require(fields.isNotEmpty() && fields.keys.all { it == "credBlob" || it == "largeBlob" || it == "hmacCredentials" })
+            fields["hmacCredentials"]?.let { validateHmac(it) }
+            return PasskeyBlobs(fields).also {
+                it.credentialBytes()?.fill(0); it.largeBytes()?.fill(0); it.hmacSecretWithUV()?.fill(0)
+            }
         }
     }
 }

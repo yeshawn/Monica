@@ -101,6 +101,7 @@ class CxfCredentialCodecTest {
 
     @Test fun prfOrOtherUnimplementedExtensionsNeverLoseTheirSeedSilently() {
         val reasons = mapOf(
+            // Incomplete PRF seeds (missing credWithoutUV / wrong length) must be skipped, never guessed.
             """{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"AQID"}}""" to CxfCredentialCodec.SkipReason.PASSKEY_PRF,
             """{"largeBlob":"AQID","payments":false}""" to CxfCredentialCodec.SkipReason.PASSKEY_BLOB,
             """{"payments":true}""" to CxfCredentialCodec.SkipReason.PASSKEY_PAYMENT,
@@ -160,6 +161,29 @@ class CxfCredentialCodecTest {
             assertEquals(bad, 0, result.passkeyCount)
             assertEquals(bad, 1, result.skippedCount)
         }
+    }
+
+    @Test fun completePrfSeedsSurviveImportAndReExport() {
+        val seedUV = ByteArray(32) { 1 }
+        val seedNoUV = ByteArray(32) { 2 }
+        val enc = Base64.getUrlEncoder().withoutPadding()
+        val ext = buildJsonObject {
+            put("hmacCredentials", buildJsonObject {
+                put("algorithm", "hmac-sha256")
+                put("credWithUV", enc.encodeToString(seedUV))
+                put("credWithoutUV", enc.encodeToString(seedNoUV))
+            })
+        }
+        val key = keyCredential(ecKey()).toMutableMap()
+        key["fido2Extensions"] = ext
+        val decoded = decodeCredentials(JsonObject(key).toString())
+        assertEquals(1, decoded.passkeyCount)
+        assertEquals(0, decoded.skippedCount)
+        val reExported = CxfCredentialCodec.decode(
+            CxfCredentialCodec.encode(decoded.items, "test", types))
+        val hmac = reExported.items.single().passkeys.single().blobs!!.fields["hmacCredentials"]!!.jsonObject
+        assertEquals(enc.encodeToString(seedUV), hmac["credWithUV"]!!.jsonPrimitive.content)
+        assertEquals(enc.encodeToString(seedNoUV), hmac["credWithoutUV"]!!.jsonPrimitive.content)
     }
 
     @Test fun rpIdAndOpaqueIdsAreNotReplacedByTitlesOrUrls() {
