@@ -8,7 +8,15 @@ import java.util.zip.Inflater
 class PasskeyBlobs private constructor(val fields: JsonObject) {
     override fun toString() = "PasskeyBlobs(<redacted>)"
     fun credentialBytes(): ByteArray? = fields["credBlob"]?.let { decode(it, 255) }
-    fun largeBytes(): ByteArray? = fields["largeBlob"]?.let { inflate(it.jsonObject) }
+    /** CXF allows the object form; some exporters (Google) send the compressed bytes
+     *  as a bare base64url string. Accept both without guessing at the wrong one. */
+    fun largeBytes(): ByteArray? = fields["largeBlob"]?.let {
+        when (it) {
+            is JsonObject -> inflate(it)
+            is JsonPrimitive -> if (it.isString) runCatching { inflateUnknown(it.content) }.getOrNull() else null
+            else -> null
+        }
+    }
 
     /** hmac-secret seed used for user-verified PRF evaluations (credWithUV). */
     fun hmacSecretWithUV(): ByteArray? = fields["hmacCredentials"]?.let {
@@ -30,15 +38,42 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
         private fun decode(value: JsonElement, limit: Int): ByteArray {
             val s = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             require(s != null && s.length <= ((limit + 2) / 3) * 4)
-            val bytes = Base64.getUrlDecoder().decode(s)
-            require(bytes.size <= limit && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == s.trimEnd('='))
-            return bytes
+            val trimmed = s.trimEnd('=')
+            // Exporters differ on the alphabet; accept either but require a canonical encoding.
+            val urlSafe = runCatching { Base64.getUrlDecoder().decode(s) }.getOrNull()
+            if (urlSafe != null && urlSafe.size <= limit &&
+                Base64.getUrlEncoder().withoutPadding().encodeToString(urlSafe) == trimmed) return urlSafe
+            val standard = runCatching { Base64.getDecoder().decode(s) }.getOrNull()
+            require(standard != null && standard.size <= limit &&
+                Base64.getEncoder().withoutPadding().encodeToString(standard).trimEnd('=') == trimmed)
+            return standard
         }
         private fun inflate(obj: JsonObject): ByteArray {
-            require(obj.keys == setOf("data", "uncompressedSize"))
+            // Extra keys are tolerated: they cannot change the compressed bytes.
+            require(obj.keys.containsAll(setOf("data", "uncompressedSize")))
             val length = (obj["uncompressedSize"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
             require(length != null && length in 0..LIMIT)
-            val compressed = decode(obj.getValue("data"), LIMIT + 128)
+            return inflateExact(decode(obj.getValue("data"), LIMIT + 128), length)
+        }
+        /** Bare-string form carries no declared size: inflate defensively up to LIMIT. */
+        private fun inflateUnknown(value: String): ByteArray {
+            val compressed = decode(JsonPrimitive(value), LIMIT + 128)
+            val inflater = Inflater(true)
+            try {
+                inflater.setInput(compressed)
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(buffer)
+                    require(n != 0 || inflater.finished()) { "Truncated DEFLATE stream" }
+                    out.write(buffer, 0, n)
+                    require(out.size() <= LIMIT) { "largeBlob exceeds limit" }
+                }
+                require(inflater.remaining == 0) { "Trailing bytes after DEFLATE stream" }
+                return out.toByteArray()
+            } finally { inflater.end() }
+        }
+        private fun inflateExact(compressed: ByteArray, length: Int): ByteArray {
             val inflater = Inflater(true)
             try {
                 inflater.setInput(compressed)
@@ -57,9 +92,22 @@ class PasskeyBlobs private constructor(val fields: JsonObject) {
         fun parse(fields: JsonObject): PasskeyBlobs {
             require(fields.isNotEmpty() && fields.keys.all { it == "credBlob" || it == "largeBlob" || it == "hmacCredentials" })
             fields["hmacCredentials"]?.let { validateHmac(it) }
-            return PasskeyBlobs(fields).also {
-                it.credentialBytes()?.fill(0); it.largeBytes()?.fill(0); it.hmacSecretWithUV()?.fill(0)
+            fields["credBlob"]?.let { decode(it, 255).fill(0) }
+            fields["largeBlob"]?.let { value ->
+                when (value) {
+                    // Declared-size form is fully verifiable, so keep it strict.
+                    is JsonObject -> inflate(value).fill(0)
+                    is JsonPrimitive -> {
+                        require(value.isString)
+                        runCatching { inflateUnknown(value.content).fill(0) }
+                            // Not a bare DEFLATE stream: keep the bytes verbatim instead of
+                            // dropping the whole credential. Assertions then omit largeBlob.
+                            .onFailure { decode(value, LIMIT + 128).fill(0) }
+                    }
+                    else -> throw IllegalArgumentException("Invalid largeBlob")
+                }
             }
+            return PasskeyBlobs(fields)
         }
     }
 }

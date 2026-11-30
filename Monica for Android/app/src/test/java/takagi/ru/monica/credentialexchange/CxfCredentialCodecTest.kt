@@ -103,7 +103,8 @@ class CxfCredentialCodecTest {
         val reasons = mapOf(
             // Incomplete PRF seeds (missing credWithoutUV / wrong length) must be skipped, never guessed.
             """{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"AQID"}}""" to CxfCredentialCodec.SkipReason.PASSKEY_PRF,
-            """{"largeBlob":"AQID","payments":false}""" to CxfCredentialCodec.SkipReason.PASSKEY_BLOB,
+            // A bare-string largeBlob is preserved even when it is not DEFLATE; payments still blocks.
+            """{"largeBlob":"AQID","payments":false}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
             """{"payments":true}""" to CxfCredentialCodec.SkipReason.PASSKEY_PAYMENT,
             """{"payments":"false"}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
             """{"payments":0}""" to CxfCredentialCodec.SkipReason.PASSKEY_EXTENSION,
@@ -121,7 +122,8 @@ class CxfCredentialCodecTest {
 
     @Test fun mixedCredentialReasonsDoNotDropValidCredentialsOrCountThemAsPasskeys() {
         val good = keyCredential(ecKey())
-        val blocked = JsonObject(good + ("fido2Extensions" to buildJsonObject { put("largeBlob", "AQID") }))
+        val blocked = JsonObject(good + ("fido2Extensions" to
+            buildJsonObject { put("largeBlob", buildJsonObject { put("uncompressedSize", 4); put("data", "y0jNyckHAA") }) }))
         val decoded = decodeCredentials("$good,$blocked,{\"type\":\"totp\"},{\"type\":\"credit-card\"}," +
             """{"type":"basic-auth","username":{"fieldType":"string","value":"Alice"}}""")
         assertEquals(1, decoded.passwordCount)
@@ -184,6 +186,18 @@ class CxfCredentialCodecTest {
         val hmac = reExported.items.single().passkeys.single().blobs!!.fields["hmacCredentials"]!!.jsonObject
         assertEquals(enc.encodeToString(seedUV), hmac["credWithUV"]!!.jsonPrimitive.content)
         assertEquals(enc.encodeToString(seedNoUV), hmac["credWithoutUV"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun bareStringLargeBlobIsPreservedVerbatim() {
+        val key = keyCredential(ecKey()).toMutableMap()
+        key["fido2Extensions"] = Json.parseToJsonElement("""{"credBlob":"AQID","largeBlob":"AQID"}""")
+        val decoded = decodeCredentials(JsonObject(key).toString())
+        assertEquals(1, decoded.passkeyCount)
+        assertEquals(0, decoded.skippedCount)
+        val reExported = CxfCredentialCodec.decode(CxfCredentialCodec.encode(decoded.items, "test", types))
+        val fields = reExported.items.single().passkeys.single().blobs!!.fields
+        assertEquals("AQID", fields["largeBlob"]!!.jsonPrimitive.content)
+        assertEquals("AQID", fields["credBlob"]!!.jsonPrimitive.content)
     }
 
     @Test fun rpIdAndOpaqueIdsAreNotReplacedByTitlesOrUrls() {
